@@ -17,6 +17,10 @@ Private invoice intake, asynchronous OCR, field-level review, saved corrections,
 
 The app does not include payment processing, accounting-system integrations, shared organizations, or line-item extraction. No subscription or purchase flow is represented as available.
 
+The public example uses a fictional invoice and downloads a CSV locally. It never starts an OCR job or consumes an upload. Signed-in workspaces use the authenticated API exclusively. A partial OCR result requires review even if the extracted fields score highly.
+
+The hosted Cognito forms use the client-specific logo and CSS in `infra/auth.tf`. Check signup, recovery and a return to the workspace after applying Terraform. The example backdrop is a [photograph by Justin Kauffman](https://unsplash.com/@justindkauffman), served from the frontend.
+
 ## Architecture
 
 See [architecture](docs/architecture.md) for the runtime flow, C4-style container diagram, deployment shape, and constraints. Architecture decisions are recorded in [docs/adrs](docs/adrs/README.md).

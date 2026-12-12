@@ -25,6 +25,10 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         required_fields=required_field_list(os.environ.get("REQUIRED_FIELDS")),
     )
 
+    if event.get("textract_status") == "PARTIAL_SUCCESS":
+        score["status"] = "NEEDS_REVIEW"
+        score["review_reasons"].append("partial_extraction")
+
     now = utc_now_iso()
     table = dynamodb.Table(os.environ["JOBS_TABLE"])
     attempt = int(event["processing_attempt"])

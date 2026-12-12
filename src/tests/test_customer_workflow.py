@@ -762,8 +762,10 @@ def test_validation_verifies_uploaded_bytes_against_selected_file_checksum(
         jobs.update_item.assert_not_called()
 
 
+@pytest.mark.parametrize("partial", [False, True])
 def test_parse_and_score_is_scoped_to_the_current_processing_attempt(
     monkeypatch: pytest.MonkeyPatch,
+    partial: bool,
 ) -> None:
     jobs = MagicMock()
     db = MagicMock()
@@ -781,12 +783,14 @@ def test_parse_and_score_is_scoped_to_the_current_processing_attempt(
         "owner_id": "tenant-a",
         "processing_attempt": 3,
         "textract_s3_key": "textract/tenant-a/job-1/raw.json",
+        "textract_status": "PARTIAL_SUCCESS" if partial else "SUCCEEDED",
     }
 
     result = parse_handler.lambda_handler(payload, None)
 
     condition = jobs.update_item.call_args.kwargs["ConditionExpression"]
-    assert result["status"] == "COMPLETED"
+    assert result["status"] == ("NEEDS_REVIEW" if partial else "COMPLETED")
+    assert ("partial_extraction" in result["confidence"]["review_reasons"]) == partial
     assert "processing_attempt = :attempt" in condition
     assert "#status = :processing" in condition
 

@@ -57,6 +57,22 @@ resource "aws_cognito_user_pool_domain" "managed_login" {
   user_pool_id = aws_cognito_user_pool.customers.id
 }
 
+resource "aws_cognito_user_pool_ui_customization" "frontend" {
+  user_pool_id = aws_cognito_user_pool_domain.managed_login.user_pool_id
+  client_id    = aws_cognito_user_pool_client.frontend.id
+  image_file   = filebase64("${path.module}/docuflow-brand.png")
+  css          = <<-CSS
+    .background-customizable { background-color: #eff5f2; }
+    .banner-customizable { background-color: #ffffff; padding: 28px 0px 12px 0px; }
+    .logo-customizable { max-width: 55%; max-height: 60px; }
+    .label-customizable { font-weight: 600; }
+    .inputField-customizable { height: 44px; border-radius: 6px; border-color: #c6d0d2; }
+    .inputField-customizable:focus { border-color: #087357; }
+    .submitButton-customizable { background-color: #087357; color: #ffffff; height: 46px; font-size: 16px; font-weight: 600; }
+    .submitButton-customizable:hover { background-color: #06583e; color: #ffffff; }
+  CSS
+}
+
 resource "aws_apigatewayv2_authorizer" "cognito" {
   api_id           = aws_apigatewayv2_api.http.id
   name             = "${local.name_prefix}-cognito-jwt"

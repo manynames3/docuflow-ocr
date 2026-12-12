@@ -36,12 +36,12 @@ import {
 } from "./api";
 import {
   accessToken,
-  beginAuth,
   completeAuthRedirect,
   currentUser,
   endSession,
   hasAuthConfiguration,
 } from "./auth";
+import { Brand, Landing } from "./Landing";
 import type { InvoiceHistoryEntry, JobStatus, ReviewJob, UploadResponse } from "./types";
 
 const FIELD_LABELS: Record<string, string> = {
@@ -62,7 +62,7 @@ function statusText(status: JobStatus) {
     CREATED: "Upload ready",
     UPLOADED: "Queued",
     PROCESSING: "Processing",
-    COMPLETED: "Ready to export",
+    COMPLETED: "Ready for review",
     NEEDS_REVIEW: "Review needed",
     FAILED: "Needs attention",
     APPROVED: "Approved",
@@ -114,6 +114,7 @@ export default function App() {
   const [action, setAction] = useState("");
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const authRedirect = useRef<ReturnType<typeof completeAuthRedirect> | null>(null);
   const idempotencyKey = useRef(crypto.randomUUID());
   const matchesActiveInvoice = Boolean(
     file && activeJob && activeJob.status !== "DELETING" &&
@@ -123,7 +124,9 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const result = await completeAuthRedirect();
+      // A PKCE code can only be exchanged once, including during StrictMode's effect replay.
+      authRedirect.current ??= completeAuthRedirect();
+      const result = await authRedirect.current;
       if (cancelled) return;
       if (result.handled && result.error) setAuthError(result.error);
       if (hasAuthConfiguration() && currentUser()) {
@@ -175,6 +178,10 @@ export default function App() {
       return;
     }
     let cancelled = false;
+    setActiveJob(null);
+    setFields({});
+    setHistory([]);
+    setDocumentUrl("");
     setDocumentError("");
     setDocumentPage(null);
     void getJob(activeId)
@@ -206,7 +213,7 @@ export default function App() {
   }, [activeId, user]);
 
   useEffect(() => {
-    if (!user || !activeId || !activeJob || activeJob.status === "CREATED") {
+    if (!user || !activeId || activeJob?.job_id !== activeId || activeJob.status === "CREATED") {
       setDocumentUrl("");
       return;
     }
@@ -222,10 +229,10 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeId, activeJob?.status, user]);
+  }, [activeId, activeJob?.job_id, activeJob?.status, user]);
 
   useEffect(() => {
-    if (!user || activeJob?.status !== "PROCESSING") return;
+    if (!user || activeJob?.job_id !== activeId || activeJob.status !== "PROCESSING") return;
     let cancelled = false;
     let timer = 0;
     const poll = async () => {
@@ -238,8 +245,10 @@ export default function App() {
           setFields(initialCorrections(latest));
           setNotice(latest.status === "FAILED" ? (latest.failure?.code === "DOCUMENT_INVALID" ? "This file could not be read. Check the supported format, 10 MB size limit, and 5-page limit." : "We could not process this invoice. It is still available in your history.") : "Invoice processing is complete.");
           setNoticeKind(latest.status === "FAILED" ? "error" : "success");
-          void getHistory(latest.job_id).then(setHistory).catch(() => undefined);
-          void getDocumentUrl(latest.job_id).then(setDocumentUrl).catch(() => undefined);
+          if (latest.confidence?.review_reasons?.includes("partial_extraction")) {
+            setNotice("Only part of this invoice could be read.");
+            setNoticeKind("error");
+          }
           return;
         }
       } catch {
@@ -255,7 +264,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeJob?.job_id, activeJob?.status, user]);
+  }, [activeId, activeJob?.job_id, activeJob?.status, user]);
 
   const exportableCount = useMemo(
     () => jobs.filter((job) => job.status === "APPROVED").length,
@@ -300,6 +309,7 @@ export default function App() {
       setFileError(validation);
       return;
     }
+    if (changedFields && !window.confirm("Discard unsaved changes and open the selected file?")) return;
     setAction("upload");
     setNotice("Preparing a private upload...");
     setNoticeKind("info");
@@ -318,7 +328,6 @@ export default function App() {
         upload = await createUpload(file, idempotencyKey.current, sha256);
       }
       submittedJobId = upload.job_id;
-      setActiveId(upload.job_id);
       if (upload.upload_required) {
         setNotice("Uploading invoice securely...");
         await uploadToS3(file, upload);
@@ -328,7 +337,10 @@ export default function App() {
         await startProcessing(upload.job_id);
       }
       const job = await getJob(upload.job_id);
-      setActiveJob(job);
+      if (activeId === job.job_id) {
+        setActiveJob(job);
+        setFields(initialCorrections(job));
+      }
       setActiveId(job.job_id);
       setJobs((current) => [job, ...current.filter((item) => item.job_id !== job.job_id)]);
       setNotice(job.status === "FAILED"
@@ -349,7 +361,7 @@ export default function App() {
         try {
           const job = await getJob(submittedJobId);
           setActiveId(job.job_id);
-          setActiveJob(job);
+          if (activeId === job.job_id) setActiveJob(job);
           setJobs((current) => [job, ...current.filter((item) => item.job_id !== job.job_id)]);
         } catch {
           // Keep the request error visible if the service is unreachable.
@@ -400,6 +412,7 @@ export default function App() {
 
   async function decide(decision: "APPROVE" | "REJECT") {
     if (!activeJob) return;
+    if (!window.confirm(decision === "APPROVE" ? "Approve this invoice for CSV export? You won’t be able to edit it afterward." : "Reject this invoice and exclude it from exports? This decision is final.")) return;
     setAction(decision.toLowerCase());
     try {
       if (changedFields) await saveCorrections(activeJob.job_id, fields);
@@ -456,58 +469,7 @@ export default function App() {
   }
 
   if (!user) {
-    const configured = hasAuthConfiguration() && hasApiBackend();
-    return (
-      <main className="landing">
-        <header className="landing-nav">
-          <a className="brand" href="/" aria-label="DocuFlow home"><span className="brand-mark"><FileText size={18} /></span><span>DocuFlow</span></a>
-          <div className="nav-actions">
-            <button className="button button-quiet" onClick={() => void beginAuth("login")} disabled={!configured}>Sign in</button>
-            <button className="button button-primary" onClick={() => void beginAuth("signup")} disabled={!configured}>Create account <ArrowUpRight size={16} /></button>
-          </div>
-        </header>
-        <section className="landing-hero">
-          <div className="hero-copy">
-            <p className="eyebrow">INVOICE PROCESSING</p>
-            <h1>Still typing invoice details by hand?</h1>
-            <p className="hero-description">DocuFlow reads vendor invoices, pulls out the key details, and gives your team a place to check and correct them before export.</p>
-            <div className="hero-actions">
-              <button className="button button-primary button-large" onClick={() => void beginAuth("signup")} disabled={!configured}>Create your account <ArrowUpRight size={17} /></button>
-              <span className="hero-login">Already have an account? <button onClick={() => void beginAuth("login")} disabled={!configured}>Sign in</button></span>
-            </div>
-            <div className="supported-line"><span>PDF, PNG, JPEG</span><span>Up to 10 MB</span><span>Up to 5 pages</span><span>5 uploads per account/day</span></div>
-          </div>
-          <div className="product-preview" aria-label="Invoice review workspace preview">
-            <div className="preview-top"><span className="preview-dot" /><span>WORKSPACE PREVIEW</span><span className="preview-state">ILLUSTRATIVE</span></div>
-            <div className="preview-body">
-              <div className="preview-document">
-                <div className="paper-brand">NORTHSTAR SUPPLY</div>
-                <div className="paper-rule" />
-                <div className="paper-title">INVOICE</div>
-                <div className="paper-grid"><span>Invoice no.</span><b>NS-20418</b><span>Date</span><b>May 12, 2026</b></div>
-                <div className="paper-line long" /><div className="paper-line" /><div className="paper-line short" />
-                <div className="paper-total"><span>AMOUNT DUE</span><b>$2,480.00</b></div>
-              </div>
-              <div className="preview-fields">
-                <div className="preview-fields-heading"><span>EXTRACTED FIELDS</span><span>3 of 5 verified</span></div>
-                {[["Vendor", "Northstar Supply", "verified"], ["Invoice number", "NS-20418", "verified"], ["Invoice date", "May 12, 2026", "verified"], ["Due date", "May 27, 2026", "review"], ["Total due", "$2,480.00", "verified"]].map(([label, value, status]) => (
-                  <div className="preview-field" key={label}><span>{label}</span><b>{value}</b><span className={`mini-check ${status}`}>{status === "verified" ? <Check size={12} /> : "Check"}</span></div>
-                ))}
-              </div>
-            </div>
-            <div className="preview-foot"><span><ShieldCheck size={14} /> Private invoice storage</span><span>CSV export</span></div>
-          </div>
-        </section>
-        <section className="landing-proof" aria-label="Service details">
-          <div><strong>Less retyping</strong><span>Invoice details become editable fields.</span></div>
-          <div><strong>Human review</strong><span>Check extracted values before they leave your team.</span></div>
-          <div><strong>Clear retention</strong><span>Documents expire after 30 days or can be deleted sooner.</span></div>
-        </section>
-        {!configured && <p className="config-note" role="status">Account access and invoice processing are not configured for this site yet.</p>}
-        {authError && <p className="config-note error-note" role="alert">{authError}</p>}
-        <footer className="landing-footer"><span>©2026 SUPREME AI VENTURES LLC</span><button onClick={() => void beginAuth("forgotPassword")} disabled={!configured}>Forgot password?</button></footer>
-      </main>
-    );
+    return <Landing configured={hasAuthConfiguration() && hasApiBackend()} authError={authError} />;
   }
 
   const previewIsPdf = activeJob?.content_type === "application/pdf";
@@ -517,7 +479,7 @@ export default function App() {
   return (
     <main className="app-shell">
       <header className="workspace-nav">
-        <a className="brand" href="/" aria-label="DocuFlow home"><span className="brand-mark"><FileText size={18} /></span><span>DocuFlow</span></a>
+        <Brand />
         <div className="workspace-title"><span>Accounts Payable</span><small>Invoice workspace</small></div>
         <div className="account-actions">
           <span className="account-email">{user}</span>
@@ -530,7 +492,7 @@ export default function App() {
 
       <section className="workspace-layout">
         <aside className="inbox-panel">
-          <div className="section-heading"><div><p className="eyebrow">YOUR DOCUMENTS</p><h1>Invoices</h1></div><button className="icon-button" onClick={() => void refreshJobs().catch(() => undefined)} aria-label="Refresh invoices" title="Refresh"><RefreshCw size={16} /></button></div>
+          <div className="section-heading"><div><p className="eyebrow">YOUR DOCUMENTS</p><h1>Invoices</h1></div><button className="icon-button" onClick={() => void refreshJobs().catch(() => { setNotice("Invoices could not be refreshed. Please try again."); setNoticeKind("error"); })} aria-label="Refresh invoices" title="Refresh"><RefreshCw size={16} /></button></div>
 
           <div className={`upload-box ${dragging ? "dragging" : ""}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
             <input ref={fileInput} id="invoice-file" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" onChange={onFileChange} />
@@ -539,7 +501,7 @@ export default function App() {
               <span>{file ? file.name : "Choose an invoice"}</span>
               <small>{file ? formatSize(file.size) : "or drop a file here"}</small>
             </button>
-            <button className="button button-primary upload-button" disabled={!file || Boolean(fileError) || action === "upload"} onClick={() => void handleUpload()}>
+            <button className="button button-primary upload-button" disabled={!file || Boolean(fileError) || Boolean(action)} onClick={() => void handleUpload()}>
               {action === "upload" ? <LoaderCircle size={16} className="spin" /> : <UploadCloud size={16} />}
               {action === "upload" ? "Uploading" : matchesActiveInvoice ? activeJob?.status === "CREATED" ? "Resume upload" : "Open invoice" : "Process invoice"}
             </button>
@@ -550,37 +512,45 @@ export default function App() {
           <div className="document-list-heading"><span>RECENT INVOICES</span><span>{jobs.length}</span></div>
           {jobs.length ? <ul className="document-list">
             {jobs.map((job) => <li key={job.job_id}>
-              <button className={`document-row ${job.job_id === activeId ? "selected" : ""}`} onClick={() => setActiveId(job.job_id)}>
+              <button className={`document-row ${job.job_id === activeId ? "selected" : ""}`} disabled={Boolean(action)} onClick={() => {
+                if (activeId === job.job_id) return;
+                if (changedFields && !window.confirm("Discard unsaved changes and open another invoice?")) return;
+                setNotice("");
+                setActiveId(job.job_id);
+              }}>
                 <span className="document-icon"><FileText size={17} /></span>
                 <span className="document-meta"><strong title={job.filename}>{job.filename}</strong><small>{formatDate(job.created_at)}</small></span>
                 <span className={`status-pill status-${job.status.toLowerCase()}`}>{statusText(job.status)}</span>
               </button>
             </li>)}
           </ul> : <div className="empty-inbox"><FileText size={22} /><strong>No invoices yet</strong><span>Upload an invoice to get started.</span></div>}
-          <div className="retention-note"><ShieldCheck size={16} /><span>Private storage. Documents are deleted after 30 days.</span></div>
+          <div className="retention-note"><ShieldCheck size={16} /><span>Private storage. Automatic expiration after 30 days.</span></div>
         </aside>
 
         <section className="review-panel" aria-label="Invoice details">
-          {!activeJob ? <div className="review-empty"><FileText size={32} /><h2>Your review workspace</h2><p>Upload an invoice to see the original document, extracted details, and review status together.</p><button className="button button-quiet" onClick={() => fileInput.current?.click()}><UploadCloud size={16} /> Choose an invoice</button></div> : <>
+          {activeId && activeId !== activeJob?.job_id ? <p role="status">{noticeKind === "error" ? "Select another invoice or reload to try again." : "Loading invoice..."}</p> : !activeJob ? <div className="review-empty"><FileText size={32} /><h2>Your review workspace</h2><p>Choose your first invoice to review the extracted details. Approved invoices go into your CSV export.</p><button className="button button-quiet" onClick={() => fileInput.current?.click()}><UploadCloud size={16} /> Choose an invoice</button></div> : <>
             <div className="review-header">
-              <div className="review-title"><p className="eyebrow">INVOICE DETAILS</p><h2 title={activeJob.filename}>{activeJob.filename}</h2><div className="file-facts"><span>{formatSize(activeJob.content_length || 0)}</span>{activeJob.page_count && <span>{activeJob.page_count} pages</span>}<span>{formatDate(activeJob.created_at)}</span></div></div>
+              <div className="review-title"><p className="eyebrow">INVOICE DETAILS</p><h2 title={activeJob.filename}>{activeJob.filename}</h2><div className="file-facts"><span>{formatSize(activeJob.content_length || 0)}</span>{activeJob.page_count && <span>{activeJob.page_count} {activeJob.page_count === 1 ? "page" : "pages"}</span>}<span>{formatDate(activeJob.created_at)}</span></div></div>
               <div className={`large-status status-${activeJob.status.toLowerCase()}`}><span className={activeJob.status === "PROCESSING" ? "status-spinner" : "status-dot"}>{activeJob.status === "PROCESSING" ? <LoaderCircle size={15} /> : null}</span>{statusText(activeJob.status)}</div>
             </div>
 
             {activeJob.status === "PROCESSING" && <div className="processing-banner"><LoaderCircle className="spin" size={18} /><div><strong>Reading your invoice</strong><span>This can take a minute. You can leave this page; processing will continue.</span></div></div>}
             {activeJob.status === "FAILED" && <div className="processing-banner error-banner"><AlertCircle size={18} /><div><strong>{activeJob.failure?.code === "DOCUMENT_INVALID" ? "This invoice could not be read" : "We couldn't finish processing"}</strong><span>{activeJob.failure?.code === "DOCUMENT_INVALID" ? "Check the file type and page limits, then upload the corrected document." : "Your invoice remains private and can be retried or deleted."}</span></div>{activeJob.failure?.code !== "DOCUMENT_INVALID" && <button className="button button-quiet" onClick={() => void retryProcessing()} disabled={Boolean(action)}><RefreshCw size={15} /> Retry</button>}</div>}
 
+            {activeJob.confidence?.review_reasons?.includes("partial_extraction") && <div className="processing-banner error-banner" role="alert">
+              <AlertCircle size={18} /><div><strong>Some pages may be incomplete</strong><span>Compare every field with the original before using this invoice.</span></div>
+            </div>}
             <div className="review-content">
               <section className="document-view" aria-label="Original invoice">
                 <div className="subsection-header"><h3>Original invoice</h3>{documentPage && previewIsPdf && <span>Page {documentPage}</span>}</div>
                 <div className="document-canvas">
-                  {documentUrl ? (previewIsPdf ? <iframe title={`Original invoice, page ${documentPage || 1}`} src={`${documentUrl}${documentPage ? `#page=${documentPage}` : "#page=1"}`} /> : <img src={documentUrl} alt="Uploaded invoice" />) : <div className="document-placeholder">{documentError || (activeJob.status === "PROCESSING" ? "The original is being prepared..." : "The original document is unavailable.")}</div>}
+                  {documentUrl ? (previewIsPdf ? <iframe title={`Original invoice, page ${documentPage || 1}`} src={`${documentUrl}${documentPage ? `#page=${documentPage}` : "#page=1"}`} /> : <img src={documentUrl} alt="Uploaded invoice" />) : <div className="document-placeholder">{documentError || "Loading original invoice..."}</div>}
                 </div>
                 {documentUrl && <a className="document-open" href={documentUrl} target="_blank" rel="noreferrer">Open original in a new tab <ArrowUpRight size={14} /></a>}
               </section>
 
               <section className="fields-panel" aria-label="Extracted invoice fields">
-                <div className="subsection-header"><div><h3>Extracted fields</h3><p>{reviewReady ? "Check the values before approving." : "Fields will appear when processing finishes."}</p></div></div>
+                <div className="subsection-header"><div><h3>Extracted fields</h3><p>{finalStatus ? (activeJob.status === "APPROVED" ? "Included in your CSV export." : "Excluded from your CSV export.") : reviewReady ? "Check the values before approving." : "Fields will appear when processing finishes."}</p></div></div>
                 {reviewReady ? <>
                   <div className="field-list">
                     {FIELD_ORDER.map((name) => {
@@ -589,7 +559,10 @@ export default function App() {
                       return <label className="field-row" key={name}>
                         <span className="field-label">{FIELD_LABELS[name]}{typeof confidence === "number" && <span className={`confidence ${confidence < 85 ? "confidence-low" : ""}`}>{Math.round(confidence)}%</span>}</span>
                         <input value={fields[name] || ""} onChange={(event) => setFields((current) => ({ ...current, [name]: event.target.value }))} placeholder="Not found" aria-label={FIELD_LABELS[name]} disabled={Boolean(action) || finalStatus} />
-                        {extracted?.page && <button className="source-link" type="button" onClick={() => setDocumentPage(extracted.page || null)}>View page {extracted.page}<ChevronRight size={13} /></button>}
+                        {extracted?.page && <button className="source-link" type="button" onClick={() => {
+                          setDocumentPage(extracted.page || null);
+                          document.querySelector(".document-view")?.scrollIntoView({ block: "nearest" });
+                        }}>View page {extracted.page}<ChevronRight size={13} /></button>}
                       </label>;
                     })}
                   </div>

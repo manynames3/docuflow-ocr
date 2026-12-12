@@ -34,6 +34,40 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
 });
 
+test("a delayed invoice never shows the previous original or fields", async ({ page }) => {
+  const second = {
+    ...reviewedJob, job_id: "job-2", filename: "second.png", parsed_fields: {},
+    confidence: { review_reasons: ["partial_extraction"] },
+  };
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`${API}/**`, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/jobs") return route.fulfill({ json: { jobs: [reviewedJob, second] } });
+    if (path.endsWith("/history")) return route.fulfill({ json: { history: [] } });
+    if (path.endsWith("/document")) return route.fulfill({ json: { url: `${API}/original.png` } });
+    if (path === "/original.png") return route.fulfill({ contentType: "image/png", body: controlledInvoice });
+    if (path === "/jobs/job-2") await pending;
+    return route.fulfill({ json: { job: path === "/jobs/job-2" ? second : reviewedJob } });
+  });
+  await page.goto("/");
+  const vendor = page.getByRole("textbox", { name: "Vendor" });
+  await expect(vendor).toHaveValue("Northstar Supply");
+  await expect(page.getByAltText("Uploaded invoice")).toBeVisible();
+  await vendor.fill("Unsaved correction");
+  page.once("dialog", (dialog) => void dialog.dismiss());
+  await page.getByText("second.png").click();
+  await expect(vendor).toHaveValue("Unsaved correction");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByText("second.png").click();
+  await expect(page.getByText("Loading invoice...")).toBeVisible();
+  await expect(vendor).toHaveCount(0);
+  await expect(page.getByAltText("Uploaded invoice")).toHaveCount(0);
+  release();
+  await expect(vendor).toHaveValue("");
+  await expect(page.getByRole("alert")).toContainText("Some pages may be incomplete");
+});
+
 test("reviewer corrects, approves, exports, reopens, and deletes an invoice", async ({ page }) => {
   let job: typeof reviewedJob | null = null;
   let history: Array<{ audit_id: string; event_type: string; created_at: string }> = [];
@@ -162,6 +196,7 @@ test("reviewer corrects, approves, exports, reopens, and deletes an invoice", as
   expect(savedBodies).toHaveLength(1);
   expect((savedBodies[0].corrected_fields as Record<string, string>).total_amount).toBe("250.00");
 
+  page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Approve invoice" }).click();
   await expect(page.getByText("Invoice approved.")).toBeVisible();
   await expect(page.getByText("Approved", { exact: true }).first()).toBeVisible();
@@ -363,7 +398,7 @@ test("sign-out clears the local account session", async ({ page }) => {
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/login\.example\.test\/logout\?/);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Still typing invoice details by hand?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Stop retyping invoices." })).toBeVisible();
 });
 
 test("workspace remains within a narrow mobile viewport", async ({ page }) => {

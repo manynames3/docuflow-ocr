@@ -6,6 +6,7 @@ const testUrl = `http://127.0.0.1:${testPort}`;
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
+  workers: 2,
   reporter: "list",
   use: {
     baseURL: testUrl,
