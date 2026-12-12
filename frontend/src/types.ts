@@ -31,6 +31,7 @@ export type ReviewJob = {
     score: number;
     average_confidence: number;
     review_reasons: string[];
+    missing_required_fields?: string[];
     threshold: number;
   };
   corrected_fields?: Record<string, string>;

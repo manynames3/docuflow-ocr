@@ -106,6 +106,7 @@ export default function App() {
   const [history, setHistory] = useState<InvoiceHistoryEntry[]>([]);
   const [documentUrl, setDocumentUrl] = useState("");
   const [documentError, setDocumentError] = useState("");
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   const [documentPage, setDocumentPage] = useState<number | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState("");
@@ -184,6 +185,7 @@ export default function App() {
     setDocumentUrl("");
     setDocumentError("");
     setDocumentPage(null);
+    setPreviewAttempt(0);
     void getJob(activeId)
       .then((job) => {
         if (cancelled) return;
@@ -212,14 +214,16 @@ export default function App() {
     };
   }, [activeId, user]);
 
+  const previewId = activeJob?.job_id === activeId && activeJob.status !== "CREATED" ? activeId : "";
   useEffect(() => {
-    if (!user || !activeId || activeJob?.job_id !== activeId || activeJob.status === "CREATED") {
+    if (!user || !previewId) {
       setDocumentUrl("");
       return;
     }
     let cancelled = false;
     setDocumentError("");
-    void getDocumentUrl(activeId)
+    setDocumentUrl("");
+    void getDocumentUrl(previewId)
       .then((url) => {
         if (!cancelled) setDocumentUrl(url);
       })
@@ -229,7 +233,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeId, activeJob?.job_id, activeJob?.status, user]);
+  }, [previewId, previewAttempt, user]);
+
+  function previewFailed() {
+    setDocumentUrl("");
+    if (previewAttempt === 0) setPreviewAttempt(1);
+    else setDocumentError("The original invoice could not be displayed.");
+  }
 
   useEffect(() => {
     if (!user || activeJob?.job_id !== activeId || activeJob.status !== "PROCESSING") return;
@@ -544,7 +554,15 @@ export default function App() {
               <section className="document-view" aria-label="Original invoice">
                 <div className="subsection-header"><h3>Original invoice</h3>{documentPage && previewIsPdf && <span>Page {documentPage}</span>}</div>
                 <div className="document-canvas">
-                  {documentUrl ? (previewIsPdf ? <iframe title={`Original invoice, page ${documentPage || 1}`} src={`${documentUrl}${documentPage ? `#page=${documentPage}` : "#page=1"}`} /> : <img src={documentUrl} alt="Uploaded invoice" />) : <div className="document-placeholder">{documentError || "Loading original invoice..."}</div>}
+                  {documentUrl ? (previewIsPdf
+                    ? <iframe title={`Original invoice, page ${documentPage || 1}`} src={`${documentUrl}#page=${documentPage || 1}`} />
+                    : <img src={documentUrl} alt="Uploaded invoice" onError={previewFailed} />
+                  ) : <div className="document-placeholder" role="status">
+                    <p>{documentError || "Loading original invoice..."}</p>
+                    {previewId && documentError && <button className="button button-quiet" onClick={() => setPreviewAttempt((n) => n + 1)}>
+                      <RefreshCw size={15} />Retry preview
+                    </button>}
+                  </div>}
                 </div>
                 {documentUrl && <a className="document-open" href={documentUrl} target="_blank" rel="noreferrer">Open original in a new tab <ArrowUpRight size={14} /></a>}
               </section>
@@ -556,8 +574,11 @@ export default function App() {
                     {FIELD_ORDER.map((name) => {
                       const extracted = activeJob.parsed_fields?.[name];
                       const confidence = extracted?.confidence;
+                      const missing = !finalStatus && !fields[name]?.trim() && activeJob.confidence?.missing_required_fields?.includes(name);
                       return <label className="field-row" key={name}>
-                        <span className="field-label">{FIELD_LABELS[name]}{typeof confidence === "number" && <span className={`confidence ${confidence < 85 ? "confidence-low" : ""}`}>{Math.round(confidence)}%</span>}</span>
+                        <span className="field-label">{FIELD_LABELS[name]}{missing
+                          ? <span className="confidence confidence-low">Check original</span>
+                          : typeof confidence === "number" && <span className={`confidence ${confidence < 85 ? "confidence-low" : ""}`}>{Math.round(confidence)}%</span>}</span>
                         <input value={fields[name] || ""} onChange={(event) => setFields((current) => ({ ...current, [name]: event.target.value }))} placeholder="Not found" aria-label={FIELD_LABELS[name]} disabled={Boolean(action) || finalStatus} />
                         {extracted?.page && <button className="source-link" type="button" onClick={() => {
                           setDocumentPage(extracted.page || null);

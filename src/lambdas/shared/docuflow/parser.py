@@ -7,7 +7,9 @@ from typing import Any
 KNOWN_FIELD_ALIASES = {
     "vendor_name": {"vendor", "vendor_name", "vendor name", "supplier", "company"},
     "document_date": {"date", "document_date", "document date", "invoice date"},
-    "total_amount": {"total", "total_amount", "total amount", "amount due", "invoice total"},
+    "total_amount": {"total", "total amount", "amount due", "invoice total", "total due"},
+    "tax_amount": {"tax", "sales tax", "tax amount", "total tax"},
+    "billing_address": {"bill to", "billing address"},
     "address": {"address", "mailing address", "service address"},
     "phone": {"phone", "phone number", "telephone"},
     "email": {"email", "email address"},
@@ -122,7 +124,10 @@ def parse_textract_response(textract_response: dict[str, Any]) -> dict[str, Any]
             "geometry": item["geometry"],
         }
         existing = fields.get(field_name)
-        if not existing or candidate["confidence"] > existing["confidence"]:
+        if not existing or (bool(candidate["value"]), candidate["confidence"]) > (
+            bool(existing["value"]),
+            existing["confidence"],
+        ):
             fields[field_name] = candidate
 
     confidences = [field["confidence"] for field in fields.values()]

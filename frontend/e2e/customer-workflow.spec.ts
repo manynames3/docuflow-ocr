@@ -34,6 +34,36 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
 });
 
+test("preview recovery keeps edits and never restarts OCR", async ({ page }) => {
+  let previews = 0;
+  const job = {
+    ...reviewedJob,
+    parsed_fields: { total_amount: reviewedJob.parsed_fields.total_amount },
+    confidence: { missing_required_fields: ["vendor_name"], review_reasons: ["missing_required_fields"] },
+  };
+  await page.route(`${API}/**`, async (route) => {
+    expect(route.request().method()).toBe("GET");
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/jobs") return route.fulfill({ json: { jobs: [job] } });
+    if (path.endsWith("/history")) return route.fulfill({ json: { history: [] } });
+    if (path.endsWith("/document")) return route.fulfill({ json: { url: `${API}/original-${++previews}.png` } });
+    if (path.endsWith(".png")) {
+      if (previews < 3) return route.fulfill({ status: 403 });
+      return route.fulfill({ contentType: "image/png", body: controlledInvoice });
+    }
+    return route.fulfill({ json: { job } });
+  });
+  await page.goto("/");
+  await expect(page.getByText("Check original", { exact: true })).toBeVisible();
+  const vendor = page.getByRole("textbox", { name: "Vendor" });
+  await vendor.fill("Northstar Test Supplies");
+  await expect(page.getByText("Check original", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry preview" }).click();
+  await expect.poll(() => page.getByAltText("Uploaded invoice").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1200);
+  await expect(vendor).toHaveValue("Northstar Test Supplies");
+  expect(previews).toBe(3);
+});
+
 test("a delayed invoice never shows the previous original or fields", async ({ page }) => {
   const second = {
     ...reviewedJob, job_id: "job-2", filename: "second.png", parsed_fields: {},

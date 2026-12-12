@@ -38,3 +38,20 @@ def test_parse_textract_response_keeps_generic_key_values() -> None:
 
     assert parsed["key_values"]["vendor name"]["key"] == "Vendor Name"
     assert parsed["key_values"]["total amount"]["confidence"] == 95.0
+
+
+def test_invoice_labels_from_live_page_map_to_review_fields() -> None:
+    assert canonical_field_name("Tax:") == "tax_amount"
+    assert canonical_field_name("BILL TO") == "billing_address"
+    assert canonical_field_name("Subtotal") == "subtotal"
+    assert canonical_field_name("Total amount") == "total_amount"
+    invoice = load_fixture()
+    for block in invoice["Blocks"]:
+        if block["Id"] == "w-amount":
+            block["Text"] = "DUE"
+        if block["Id"] == "w-total-value":
+            block["Text"] = "$248.00"
+    parsed = parse_textract_response(invoice)
+    assert parsed["fields"]["total_amount"]["value"] == "$248.00"
+    assert parsed["fields"]["total_amount"]["page"] == 1
+    assert parsed["key_values"]["total due"]["value"] == "$248.00"
